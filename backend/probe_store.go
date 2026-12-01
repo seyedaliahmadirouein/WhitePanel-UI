@@ -1,8 +1,8 @@
 package main
 
-// Persistent storage for the scanner lists (scanned IPs and SNI results).
+// Persistent storage for the probe lists (candidate endpoints and SNI results).
 // Everything is stored under the panel data directory so it survives restarts
-// and Docker redeploys with a mounted volume.
+// and container redeploys with a mounted volume.
 
 import (
 	"fmt"
@@ -16,39 +16,43 @@ import (
 )
 
 var (
-	scannerMu  sync.Mutex
-	scannerSeq = map[string]int{}
+	probeMu  sync.Mutex
+	probeSeq = map[string]int{}
 )
 
-var scannerKindRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
+var probeKindRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
 
-func scannerKind(raw string) string {
+func probeKind(raw string) string {
 	k := strings.ToLower(strings.TrimSpace(raw))
 	if k == "rw" {
 		k = "railway"
 	}
-	if !scannerKindRe.MatchString(k) {
+	if !probeKindRe.MatchString(k) {
 		return ""
 	}
 	return k
 }
 
-func scannerIPFile(kind string) string {
-	return filepath.Join(State.DataDir, "scanned_"+kind+".txt")
+func probeIPFile(kind string) string {
+	k := probeKind(kind)
+	if k == "" {
+		k = kind
+	}
+	return filepath.Join(State.DataDir, "scanned_"+k+".txt")
 }
 
-func scannerSNIFile() string {
+func probeSNIFile() string {
 	return filepath.Join(State.DataDir, "sni_reality.txt")
 }
 
-func scannerSNIInputFile() string {
+func probeSNIInputFile() string {
 	return filepath.Join(State.DataDir, "sni_reality_for_scan.txt")
 }
 
-// seedScannerFiles copies the bundled default lists into the data directory the
+// seedProbeFiles copies the bundled default lists into the data directory the
 // first time the panel starts. Existing files are never overwritten, so user
 // scan results survive restarts and redeploys.
-func seedScannerFiles() {
+func seedProbeFiles() {
 	seedDir := "./seed"
 	if st, err := os.Stat(seedDir); err != nil || !st.IsDir() {
 		return
@@ -107,7 +111,7 @@ func writeLineFile(path string, lines []string) error {
 	return os.Rename(tmp, path)
 }
 
-func cleanScannerIPs(entries []string) []string {
+func cleanProbeIPs(entries []string) []string {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, e := range entries {
@@ -124,30 +128,30 @@ func cleanScannerIPs(entries []string) []string {
 	return out
 }
 
-func handleScannerSaveImpl(body map[string]any) map[string]any {
-	kind := scannerKind(gs(body, "type"))
+func handleProbeSaveImpl(body map[string]any) map[string]any {
+	kind := probeKind(gs(body, "type"))
 	if kind == "" {
-		return map[string]any{"ok": false, "detail": "invalid scanner type", "ips": []string{}, "seq": 0}
+		return map[string]any{"ok": false, "detail": "invalid probe type", "ips": []string{}, "seq": 0}
 	}
-	incoming := cleanScannerIPs(gss(body, "ips"))
+	incoming := cleanProbeIPs(gss(body, "ips"))
 	replace := gb(body, "replace")
 	seq := gi(body, "seq")
 
-	scannerMu.Lock()
-	defer scannerMu.Unlock()
+	probeMu.Lock()
+	defer probeMu.Unlock()
 
-	cur := scannerSeq[kind]
+	cur := probeSeq[kind]
 	if _, ok := body["seq"]; ok && seq < cur {
 		// A write from an older scan generation: ignore it.
 		return map[string]any{
 			"ok": true, "stale": true, "type": kind,
-			"ips": readLineFile(scannerIPFile(kind)), "seq": cur,
+			"ips": readLineFile(probeIPFile(kind)), "seq": cur,
 		}
 	}
 
 	lines := []string{}
 	if !replace {
-		lines = readLineFile(scannerIPFile(kind))
+		lines = readLineFile(probeIPFile(kind))
 	}
 	seen := map[string]bool{}
 	for _, x := range lines {
@@ -164,23 +168,23 @@ func handleScannerSaveImpl(body map[string]any) map[string]any {
 	if len(lines) > 500 {
 		lines = lines[:500]
 	}
-	if err := writeLineFile(scannerIPFile(kind), lines); err != nil {
+	if err := writeLineFile(probeIPFile(kind), lines); err != nil {
 		return map[string]any{"ok": false, "detail": err.Error(), "ips": lines, "seq": cur}
 	}
 	cur++
-	scannerSeq[kind] = cur
+	probeSeq[kind] = cur
 	return map[string]any{"ok": true, "type": kind, "ips": lines, "seq": cur}
 }
 
-func handleScannerIPSImpl(kind string) map[string]any {
-	kind = scannerKind(kind)
+func handleProbeIPSImpl(kind string) map[string]any {
+	kind = probeKind(kind)
 	if kind == "" {
-		return map[string]any{"ok": false, "detail": "invalid scanner type", "ips": []string{}, "seq": 0}
+		return map[string]any{"ok": false, "detail": "invalid probe type", "ips": []string{}, "seq": 0}
 	}
-	scannerMu.Lock()
-	seq := scannerSeq[kind]
-	scannerMu.Unlock()
-	return map[string]any{"ok": true, "type": kind, "ips": readLineFile(scannerIPFile(kind)), "seq": seq}
+	probeMu.Lock()
+	seq := probeSeq[kind]
+	probeMu.Unlock()
+	return map[string]any{"ok": true, "type": kind, "ips": readLineFile(probeIPFile(kind)), "seq": seq}
 }
 
 type sniResult struct {
@@ -188,7 +192,7 @@ type sniResult struct {
 	LatencyMs int64  `json:"latency_ms"`
 }
 
-// sniResultsFromAny converts a decoded JSON array (from the scanner UI) into
+// sniResultsFromAny converts a decoded JSON array (from the probe UI) into
 // sniResult values. Both {"sni":...} and {"host":...} shapes are accepted.
 func sniResultsFromAny(v any) []sniResult {
 	arr, ok := v.([]any)
@@ -214,7 +218,7 @@ func sniResultsFromAny(v any) []sniResult {
 }
 
 func readSNIResults() []sniResult {
-	lines := readLineFile(scannerSNIFile())
+	lines := readLineFile(probeSNIFile())
 	out := []sniResult{}
 	for _, line := range lines {
 		parts := strings.SplitN(line, "|", 2)
@@ -246,7 +250,7 @@ func writeSNIResults(results []sniResult) error {
 	for _, r := range results {
 		lines = append(lines, fmt.Sprintf("%s|%d", r.SNI, r.LatencyMs))
 	}
-	return writeLineFile(scannerSNIFile(), lines)
+	return writeLineFile(probeSNIFile(), lines)
 }
 
 func mergeSNIResults(results []sniResult, top int) []sniResult {

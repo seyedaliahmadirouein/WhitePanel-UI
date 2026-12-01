@@ -14,38 +14,38 @@ import (
 )
 
 // ============================================================================
-// XRAY ENGINE CONTROLLER & HTTP API
+// ENGINE CONTROLLER & HTTP API
 // ============================================================================
 
 var (
-	xrayStartedAt       time.Time
-	cachedXrayVersion   string
-	cachedXrayVersionAt time.Time
-	cachedXrayVersionMu sync.RWMutex
+	engineStartedAt       time.Time
+	cachedEngineVersion   string
+	cachedEngineVersionAt time.Time
+	cachedEngineVersionMu sync.RWMutex
 )
 
-func invalidateXrayCache() {
-	cachedXrayVersionMu.Lock()
-	cachedXrayVersion = ""
-	cachedXrayVersionAt = time.Time{}
-	cachedXrayVersionMu.Unlock()
+func invalidateEngineCache() {
+	cachedEngineVersionMu.Lock()
+	cachedEngineVersion = ""
+	cachedEngineVersionAt = time.Time{}
+	cachedEngineVersionMu.Unlock()
 }
 
-func getXrayVersion() string {
-	cachedXrayVersionMu.RLock()
-	if cachedXrayVersion != "" && time.Since(cachedXrayVersionAt) < 5*time.Minute {
-		ver := cachedXrayVersion
-		cachedXrayVersionMu.RUnlock()
+func getEngineVersion() string {
+	cachedEngineVersionMu.RLock()
+	if cachedEngineVersion != "" && time.Since(cachedEngineVersionAt) < 5*time.Minute {
+		ver := cachedEngineVersion
+		cachedEngineVersionMu.RUnlock()
 		return ver
 	}
-	cachedXrayVersionMu.RUnlock()
+	cachedEngineVersionMu.RUnlock()
 
-	bin := xrayBinPath()
+	bin := engineBinPath()
 	if st, err := os.Stat(bin); err != nil || st.Size() < 10000 {
 		return "نصب نشده (روی دکمه آپدیت هسته کلیک کنید)"
 	}
 
-	ver := "Xray-core"
+	ver := "engine-core"
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "version")
@@ -60,25 +60,25 @@ func getXrayVersion() string {
 		ver = "نصب شده (آماده)"
 	}
 
-	cachedXrayVersionMu.Lock()
-	cachedXrayVersion = ver
-	cachedXrayVersionAt = time.Now()
-	cachedXrayVersionMu.Unlock()
+	cachedEngineVersionMu.Lock()
+	cachedEngineVersion = ver
+	cachedEngineVersionAt = time.Now()
+	cachedEngineVersionMu.Unlock()
 
 	return ver
 }
 
-func readXrayRecentLogs(maxLines int) []string {
-	logFile := xrayLogPath()
+func readEngineRecentLogs(maxLines int) []string {
+	logFile := engineLogPath()
 	f, err := os.Open(logFile)
 	if err != nil {
-		return []string{"هنوز لاگی برای هسته Xray ثبت نشده است."}
+		return []string{"هنوز لاگی برای هسته ثبت نشده است."}
 	}
 	defer f.Close()
 
 	fi, err := f.Stat()
 	if err != nil || fi.Size() == 0 {
-		return []string{"[Xray] لاگ هسته خالی است."}
+		return []string{"[Engine] لاگ هسته خالی است."}
 	}
 
 	const maxRead = 64 * 1024
@@ -98,7 +98,7 @@ func readXrayRecentLogs(maxLines int) []string {
 		}
 	}
 	if len(cleaned) == 0 {
-		return []string{"[Xray] لاگ هسته خالی است."}
+		return []string{"[Engine] لاگ هسته خالی است."}
 	}
 	if len(cleaned) > maxLines {
 		cleaned = cleaned[len(cleaned)-maxLines:]
@@ -106,7 +106,7 @@ func readXrayRecentLogs(maxLines int) []string {
 	return cleaned
 }
 
-func countXrayInbounds() int {
+func countEngineInbounds() int {
 	State.mu.RLock()
 	defer State.mu.RUnlock()
 	count := 0
@@ -123,143 +123,143 @@ func countXrayInbounds() int {
 	return count
 }
 
-func handleXrayStatus(w http.ResponseWriter, r *http.Request) {
-	isRunning := xrayIsRunning()
-	version := getXrayVersion()
-	inboundsCount := countXrayInbounds()
+func handleEngineStatus(w http.ResponseWriter, r *http.Request) {
+	isRunning := engineIsRunning()
+	version := getEngineVersion()
+	inboundsCount := countEngineInbounds()
 
 	uptimeSec := 0
-	if isRunning && !xrayStartedAt.IsZero() {
-		uptimeSec = int(time.Since(xrayStartedAt).Seconds())
+	if isRunning && !engineStartedAt.IsZero() {
+		uptimeSec = int(time.Since(engineStartedAt).Seconds())
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"status":         map[string]any{
+		"ok": true,
+		"status": map[string]any{
 			"running":        isRunning,
 			"status_text":    map[bool]string{true: "ONLINE", false: "OFFLINE"}[isRunning],
 			"version":        version,
 			"uptime_seconds": uptimeSec,
 			"inbounds_count": inboundsCount,
 			"os_arch":        fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
-			"binary_path":    xrayBinPath(),
-			"config_path":    xrayCfgPath(),
-			"log_path":       xrayLogPath(),
+			"binary_path":    engineBinPath(),
+			"config_path":    engineCfgPath(),
+			"log_path":       engineLogPath(),
 		},
 	})
 }
 
-func handleXrayStart(w http.ResponseWriter, r *http.Request) {
+func handleEngineStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false})
 		return
 	}
-	if xrayIsRunning() {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "msg": "هسته Xray در حال حاضر روشن است"})
+	if engineIsRunning() {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "msg": "هسته در حال حاضر روشن است"})
 		return
 	}
 
-	xrayApply()
-	xrayStartedAt = time.Now()
+	engineApply()
+	engineStartedAt = time.Now()
 
-	running := xrayIsRunning()
+	running := engineIsRunning()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      running,
 		"running": running,
-		"msg":     map[bool]string{true: "هسته Xray با موفقیت روشن شد", false: "روشن کردن Xray ناموفق بود (لاگ را بررسی کنید)"}[running],
+		"msg":     map[bool]string{true: "هسته با موفقیت روشن شد", false: "روشن کردن هسته ناموفق بود (لاگ را بررسی کنید)"}[running],
 	})
 }
 
-func handleXrayStop(w http.ResponseWriter, r *http.Request) {
+func handleEngineStop(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false})
 		return
 	}
-	xrayStop()
-	xrayStartedAt = time.Time{}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "msg": "هسته Xray متوقف شد"})
+	engineStop()
+	engineStartedAt = time.Time{}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "msg": "هسته متوقف شد"})
 }
 
-func handleXrayRestart(w http.ResponseWriter, r *http.Request) {
+func handleEngineRestart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false})
 		return
 	}
-	xrayStop()
+	engineStop()
 	time.Sleep(500 * time.Millisecond)
-	xrayApply()
-	xrayStartedAt = time.Now()
+	engineApply()
+	engineStartedAt = time.Now()
 
-	running := xrayIsRunning()
+	running := engineIsRunning()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      running,
 		"running": running,
-		"msg":     map[bool]string{true: "هسته Xray با موفقیت ریستارت شد", false: "شروع مجدد Xray ناموفق بود"}[running],
+		"msg":     map[bool]string{true: "هسته با موفقیت ریستارت شد", false: "شروع مجدد هسته ناموفق بود"}[running],
 	})
 }
 
-func handleXrayUpdate(w http.ResponseWriter, r *http.Request) {
+func handleEngineUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false})
 		return
 	}
 
-	// Stop Xray first
-	wasRunning := xrayIsRunning()
-	xrayStop()
+	// Stop engine first
+	wasRunning := engineIsRunning()
+	engineStop()
 
 	// Remove current binary to force re-download
-	bin := xrayBinPath()
-	if strings.HasPrefix(bin, xrayDir()) {
+	bin := engineBinPath()
+	if strings.HasPrefix(bin, engineDir()) {
 		_ = os.Remove(bin)
 	}
-	invalidateXrayCache()
+	invalidateEngineCache()
 
 	// Trigger download of latest version
-	if err := ensureXray(); err != nil {
+	if err := ensureEngine(); err != nil {
 		if wasRunning {
-			xrayApply()
+			engineApply()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":  false,
-			"msg": fmt.Sprintf("خطا در بروزرسانی Xray: %v", err),
+			"msg": fmt.Sprintf("خطا در بروزرسانی هسته: %v", err),
 		})
 		return
 	}
 
 	// Restart if it was running or apply config
-	xrayApply()
-	xrayStartedAt = time.Now()
+	engineApply()
+	engineStartedAt = time.Now()
 
-	newVersion := getXrayVersion()
+	newVersion := getEngineVersion()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"version": newVersion,
-		"msg":     fmt.Sprintf("هسته Xray با موفقیت بروزرسانی و فعال شد: %s", newVersion),
-		"running": xrayIsRunning(),
+		"msg":     fmt.Sprintf("هسته با موفقیت بروزرسانی و فعال شد: %s", newVersion),
+		"running": engineIsRunning(),
 	})
 }
 
-func handleXrayLogs(w http.ResponseWriter, r *http.Request) {
+func handleEngineLogs(w http.ResponseWriter, r *http.Request) {
 	limit := 100
 	if lStr := r.URL.Query().Get("limit"); lStr != "" {
 		if n, err := strconv.Atoi(lStr); err == nil && n > 0 && n <= 500 {
 			limit = n
 		}
 	}
-	logs := readXrayRecentLogs(limit)
+	logs := readEngineRecentLogs(limit)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
 		"logs": logs,
 	})
 }
 
-func handleXrayLogsClear(w http.ResponseWriter, r *http.Request) {
+func handleEngineLogsClear(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false})
 		return
 	}
-	logFile := xrayLogPath()
+	logFile := engineLogPath()
 	_ = os.Truncate(logFile, 0)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "msg": "لاگ‌های Xray پاک شدند"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "msg": "لاگ‌های هسته پاک شدند"})
 }
